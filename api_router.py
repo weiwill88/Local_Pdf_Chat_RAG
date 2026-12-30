@@ -1,7 +1,9 @@
 """
 REST API 模块（使用FastAPI实现）
 """
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import tempfile
@@ -19,6 +21,10 @@ from core.generator import query_answer
 from core.vector_store import vector_store
 from features.web_search import check_serpapi_key
 from utils.network import is_port_available
+from utils.access import (
+    api_access_settings, allowed_api_origins, bearer_matches,
+    is_loopback, origin_allowed,
+)
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("rag-api")
@@ -49,11 +55,41 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"], allow_credentials=True,
-    allow_methods=["*"], allow_headers=["*"],
-)
+# Settings are resolved after config.py loads the local .env file.
+BIND_HOST, API_TOKEN = api_access_settings()
+API_ORIGINS = allowed_api_origins()
+
+
+@app.middleware("http")
+async def enforce_access(request: Request, call_next):
+    if API_TOKEN:
+        if not bearer_matches(request.headers.get("authorization", ""), API_TOKEN):
+            return JSONResponse(
+                {"detail": "Authentication required"}, status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    else:
+        # Also fail closed if someone runs the ASGI app directly on an
+        # external interface instead of using this module's entrypoint.
+        if request.client is None or not is_loopback(request.client.host):
+            return JSONResponse({"detail": "Local access only"}, status_code=403)
+    if not origin_allowed(
+        request.headers.get("origin"),
+        f"{request.url.scheme}://{request.url.netloc}", API_ORIGINS,
+    ):
+        return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
+    return await call_next(request)
+
+
+if not API_TOKEN:
+    # Prevent DNS-rebinding requests to the unauthenticated local API.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", BIND_HOST, "127.0.0.1"])
+if API_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(API_ORIGINS), allow_credentials=False,
+        allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"],
+    )
 
 
 class QuestionRequest(BaseModel):
@@ -144,5 +180,7 @@ async def check_status():
 if __name__ == "__main__":
     import uvicorn
     port = next((p for p in [17995, 17996, 17997, 17998, 17999] if is_port_available(p)), 17995)
-    logger.info(f"启动API服务，端口: {port}")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    if not is_loopback(BIND_HOST):
+        logger.warning("API is accessible on a non-loopback network; use HTTPS or a trusted private tunnel.")
+    logger.info(f"启动API服务，地址: {BIND_HOST}，端口: {port}")
+    uvicorn.run(app, host=BIND_HOST, port=port, proxy_headers=False)

@@ -90,6 +90,10 @@ INFO:     Uvicorn running on http://127.0.0.1:17995
 - Upload: `POST http://127.0.0.1:17995/api/upload`
 - Ask: `POST http://127.0.0.1:17995/api/ask`
 
+Both entrypoints default to loopback-only access. For authenticated network
+access, see the repository README's **Local and network access** section.
+Use TLS or a private tunnel; the local service is not multi-tenant.
+
 ## Data Lifecycle
 
 ### In-Memory State

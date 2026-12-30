@@ -35,18 +35,16 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Access and CORS are configured from the local .env.
+# By default only loopback clients and same-origin browser requests are allowed.
 ```
 
 ### CORS Configuration
 
-The API allows all origins (`allow_origins=["*"]`), making it accessible from any frontend. For production use, restrict to specific domains.
+Cross-origin requests are denied by default; a separate trusted frontend can
+configure exact origins via `RAG_API_ALLOWED_ORIGINS`. Non-loopback listening
+requires `RAG_BIND_HOST` and `RAG_API_TOKEN`; every API request then requires
+a bearer token. See the repository README for deployment and HTTPS guidance.
 
 ### Lifespan Events
 

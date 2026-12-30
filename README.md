@@ -112,6 +112,30 @@ Main endpoints:
 - `POST /api/upload`: upload and process a document;
 - `POST /api/ask`: ask a question against processed documents.
 
+### Local and network access
+
+Both entrypoints bind to the IPv4 loopback address (`127.0.0.1`) by default.
+Local use does not require credentials. Do not forward these ports or expose the
+unauthenticated local service through a reverse proxy.
+
+For intentional LAN/server use, configure the following in your local `.env`:
+
+- `RAG_BIND_HOST`: an IPv4 address, e.g. `0.0.0.0` to listen on all interfaces.
+- REST API: set a unique `RAG_API_TOKEN` (at least 32 ASCII characters, no whitespace).
+  Send `Authorization: Bearer <your-token>` with every request.
+- Gradio UI: set both `RAG_UI_USERNAME` and `RAG_UI_PASSWORD` (at least 12 characters).
+  Sign in with these credentials. Public Gradio sharing is disabled.
+- The REST API does not allow cross-origin browser requests by default. For a
+  trusted separate frontend, set `RAG_API_ALLOWED_ORIGINS` to comma-separated,
+  exact HTTP(S) origins (no wildcard).
+
+The services refuse to start with a non-loopback address unless the relevant
+credentials are configured. Use HTTPS through a trusted, access-controlled proxy
+or a private tunnel for remote access; plain HTTP does not protect credentials
+in transit. This is a shared, single-operator document index, not a multi-tenant
+service; authenticated users can still replace and query the shared index. Do
+not expose it to untrusted users. Restart after changing settings.
+
 ## Repository layout
 
 ```text

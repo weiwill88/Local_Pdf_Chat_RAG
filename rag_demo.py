@@ -37,6 +37,7 @@ from core.generator import query_answer, call_siliconflow_api, call_magick_api
 
 # 导入工具
 from utils.network import is_port_available
+from utils.access import ui_launch_options, is_loopback
 
 logging.basicConfig(level=logging.INFO)
 print("Gradio version:", gr.__version__)
@@ -478,6 +479,12 @@ def check_environment():
 
 
 if __name__ == "__main__":
+    try:
+        launch_options = ui_launch_options()
+    except ValueError as exc:
+        logging.error("Invalid network configuration: %s", exc)
+        exit(1)
+
     if not check_environment():
         exit(1)
 
@@ -489,9 +496,14 @@ if __name__ == "__main__":
         exit(1)
 
     try:
-        webbrowser.open(f"http://127.0.0.1:{selected_port}")
+        if not is_loopback(launch_options["server_name"]):
+            logging.warning("UI is accessible on a non-loopback network; use HTTPS or a trusted private tunnel.")
+        browser_host = launch_options["server_name"]
+        if browser_host == "0.0.0.0":
+            browser_host = "127.0.0.1"
+        webbrowser.open(f"http://{browser_host}:{selected_port}")
         demo.launch(
-            server_port=selected_port, server_name="0.0.0.0",
+            server_port=selected_port, **launch_options,
             show_error=True, ssl_verify=False, height=900,
             css=CSS, js=THEME_JS
         )
