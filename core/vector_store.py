@@ -98,26 +98,35 @@ class VectorStore:
 
     def build_index(self, chunks, chunk_ids, metadatas, embeddings):
         """
-        构建 FAISS 索引
+        构建并替换 FAISS 索引。构建失败时保留已有索引和文档映射。
 
         Args:
             chunks: 文本片段列表
-            chunk_ids: 片段 ID 列表
+            chunk_ids: 唯一的片段 ID 列表
             metadatas: 元数据列表
-            embeddings: 向量数组 (numpy, float32)
+            embeddings: 二维向量数组 (numpy, float32)，每个片段对应一行
         """
-        dimension = embeddings.shape[1]
         num_vectors = len(chunks)
+        if embeddings.ndim != 2 or embeddings.shape[1] == 0:
+            raise ValueError("embeddings 必须是列数大于零的二维数组")
+        if not (num_vectors == len(chunk_ids) == len(metadatas) == embeddings.shape[0]):
+            raise ValueError("文本片段、ID、元数据和向量的数量必须一致")
+        if len(set(chunk_ids)) != num_vectors:
+            raise ValueError("片段 ID 必须唯一")
 
-        auto_index = AutoFaissIndex(dimension=dimension)
+        auto_index = AutoFaissIndex(dimension=embeddings.shape[1])
         auto_index.select_index_type(num_vectors)
 
-        for chunk_id, chunk, meta in zip(chunk_ids, chunks, metadatas):
-            self.contents_map[chunk_id] = chunk
-            self.metadatas_map[chunk_id] = meta
-            self.id_order.append(chunk_id)
-
+        # FAISS 的行号从零开始，重建时不能保留以前的文档映射。
+        id_order = list(chunk_ids)
+        contents_map = dict(zip(id_order, chunks))
+        metadatas_map = dict(zip(id_order, metadatas))
         auto_index.add(embeddings)
+
+        # 仅在索引构建成功后替换已有状态。
+        self.contents_map = contents_map
+        self.metadatas_map = metadatas_map
+        self.id_order = id_order
         self.index = auto_index
         logging.info(f"FAISS 索引构建完成，共 {self.index.ntotal} 个文本块，类型: {auto_index.index_type}")
 
