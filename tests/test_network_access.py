@@ -2,14 +2,13 @@
 
 import asyncio
 import importlib.util
-import sys
-import types
 from pathlib import Path
 
 import httpx
 import pytest
 
 from utils.access import api_access_settings, ui_launch_options
+from core.ingestion import IngestionResult
 
 TOKEN = "synthetic-regression-token-" + "a" * 32
 PASSWORD = "synthetic-test-password"
@@ -81,8 +80,8 @@ def test_local_api_rejects_other_peers_and_cross_origin(monkeypatch):
     mod = load_api()
     calls = []
     monkeypatch.setattr(mod, "query_answer", lambda *a: calls.append(a) or "ok")
-    fake_ui = types.SimpleNamespace(process_multiple_files=lambda *a: calls.append(a) or "成功")
-    monkeypatch.setitem(sys.modules, "rag_demo", fake_ui)
+    monkeypatch.setattr(mod, "ingest_documents", lambda *a: calls.append(a) or
+                        IngestionResult(True, "成功", 1, ("a.txt",), 1))
     assert request(mod.app, "GET", "/api/status").status_code == 200
     for method, path, kwargs in [
         ("GET", "/api/status", {}),
@@ -106,8 +105,8 @@ def test_lan_api_requires_token_for_all_handlers(monkeypatch):
     mod = load_api()
     calls = []
     monkeypatch.setattr(mod, "query_answer", lambda *a: calls.append(a) or "ok")
-    monkeypatch.setitem(sys.modules, "rag_demo", types.SimpleNamespace(
-        process_multiple_files=lambda *a: calls.append(a) or "成功"))
+    monkeypatch.setattr(mod, "ingest_documents", lambda *a: calls.append(a) or
+                        IngestionResult(True, "成功", 1, ("a.txt",), 1))
     remote = {"peer": "192.0.2.2", "base_url": "http://192.0.2.1:17995"}
     for method, path, kwargs in [
         ("GET", "/api/status", {}),

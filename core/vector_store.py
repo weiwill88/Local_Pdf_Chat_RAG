@@ -10,6 +10,10 @@
 """
 
 import logging
+from copy import deepcopy
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Mapping
 import numpy as np
 from faiss import IndexFlatL2, IndexIVFFlat, IndexIVFPQ
 
@@ -58,6 +62,10 @@ class AutoFaissIndex:
             self.index = IndexIVFPQ(quantizer, self.dimension, self.nlist, self.m, 8)
             self.nprobe = min(32, max(1, int(self.nlist * 0.05)))
 
+        # Set search parameters before publishing; readers never mutate the index.
+        if self.index_type in ["IVFFlat", "IVFPQ"]:
+            self.index.nprobe = self.nprobe
+
         logging.info(f"选择索引类型: {self.index_type}，向量数: {num_vectors}")
         return self.index_type
 
@@ -71,8 +79,6 @@ class AutoFaissIndex:
         self.index.add(vectors)
 
     def search(self, query_vectors, k=5):
-        if self.index_type in ["IVFFlat", "IVFPQ"]:
-            self.index.nprobe = self.nprobe
         return self.index.search(query_vectors, k)
 
     def get_index_info(self):
@@ -82,33 +88,91 @@ class AutoFaissIndex:
         }
 
 
-class VectorStore:
-    """
-    向量存储管理器
+def _finite_float32(vectors):
+    """Validate the actual float32 values passed to FAISS, including overflow."""
+    vectors = np.asarray(vectors)
+    if vectors.ndim != 2 or vectors.shape[1] == 0 or vectors.dtype.kind not in "fiu":
+        raise ValueError("embeddings 必须是列数大于零的二维实数数组")
+    with np.errstate(over="ignore", invalid="ignore"):
+        vectors = np.ascontiguousarray(vectors, dtype=np.float32)
+    if not np.isfinite(vectors).all():
+        raise ValueError("embeddings 包含 NaN、Inf 或超出 float32 范围的数值")
+    return vectors
 
-    封装 FAISS 索引及其关联的文档内容和元数据映射。
-    解决原代码中 4 个全局变量的管理问题。
+
+@dataclass(frozen=True)
+class VectorSnapshot:
+    """One read-only FAISS generation and its corresponding document mappings.
+
+    The FAISS object is built before publication and must never be mutated by readers.
+    Document metadata is copied on entry/exit to prevent accidental mutation.
     """
+    _index: AutoFaissIndex | None = None
+    _ids: tuple = ()
+    _contents: Mapping = field(default_factory=lambda: MappingProxyType({}))
+    _metadata: Mapping = field(default_factory=lambda: MappingProxyType({}))
+
+    @property
+    def index(self):
+        return self._index
+
+    @property
+    def id_order(self):
+        return list(self._ids)
+
+    @property
+    def contents_map(self):
+        return self._contents
+
+    @property
+    def metadatas_map(self):
+        return deepcopy(dict(self._metadata))
+
+    def metadata_for(self, chunk_id):
+        return deepcopy(self._metadata.get(chunk_id, {}))
+
+    @property
+    def is_ready(self):
+        return self.total_chunks > 0
+
+    @property
+    def total_chunks(self):
+        return self._index.ntotal if self._index is not None else 0
+
+    def search(self, query_embedding, k=10):
+        if not self.is_ready:
+            return [], [], []
+        try:
+            query = _finite_float32(query_embedding)
+            if len(query) != 1 or query.shape[1] != self._index.dimension:
+                raise ValueError("查询向量形状与索引不匹配")
+            _, rows = self._index.search(query, k=k)
+            docs, doc_ids, metadatas = [], [], []
+            for row in rows[0]:
+                if 0 <= row < len(self._ids):
+                    chunk_id = self._ids[row]
+                    docs.append(self._contents[chunk_id])
+                    doc_ids.append(chunk_id)
+                    metadatas.append(self.metadata_for(chunk_id))
+            return docs, doc_ids, metadatas
+        except Exception as e:
+            logging.error(f"FAISS 检索错误: {str(e)}")
+            return [], [], []
+
+
+class VectorStore:
+    """Standalone FAISS store. Build first, then replace a single snapshot reference."""
 
     def __init__(self):
-        self.index = None           # AutoFaissIndex 实例
-        self.contents_map = {}      # chunk_id -> 文本内容
-        self.metadatas_map = {}     # chunk_id -> 元数据
-        self.id_order = []          # 按顺序记录的 chunk_id 列表
+        self._snapshot = VectorSnapshot()
+
+    def snapshot(self):
+        return self._snapshot
 
     def build_index(self, chunks, chunk_ids, metadatas, embeddings):
-        """
-        构建并替换 FAISS 索引。构建失败时保留已有索引和文档映射。
-
-        Args:
-            chunks: 文本片段列表
-            chunk_ids: 唯一的片段 ID 列表
-            metadatas: 元数据列表
-            embeddings: 二维向量数组 (numpy, float32)，每个片段对应一行
-        """
+        """构建并替换 FAISS 索引；失败时保留已有索引和映射。"""
+        embeddings = _finite_float32(embeddings)
         num_vectors = len(chunks)
-        if embeddings.ndim != 2 or embeddings.shape[1] == 0:
-            raise ValueError("embeddings 必须是列数大于零的二维数组")
         if not (num_vectors == len(chunk_ids) == len(metadatas) == embeddings.shape[0]):
             raise ValueError("文本片段、ID、元数据和向量的数量必须一致")
         if len(set(chunk_ids)) != num_vectors:
@@ -116,59 +180,43 @@ class VectorStore:
 
         auto_index = AutoFaissIndex(dimension=embeddings.shape[1])
         auto_index.select_index_type(num_vectors)
-
-        # FAISS 的行号从零开始，重建时不能保留以前的文档映射。
-        id_order = list(chunk_ids)
-        contents_map = dict(zip(id_order, chunks))
-        metadatas_map = dict(zip(id_order, metadatas))
+        ids = tuple(chunk_ids)
+        contents = MappingProxyType(dict(zip(ids, chunks)))
+        metadata = MappingProxyType(deepcopy(dict(zip(ids, metadatas))))
         auto_index.add(embeddings)
+        if auto_index.ntotal != num_vectors:
+            raise ValueError("FAISS 索引大小与文档映射不一致")
+        self._snapshot = VectorSnapshot(auto_index, ids, contents, metadata)
+        logging.info(f"FAISS 索引构建完成，共 {num_vectors} 个文本块，类型: {auto_index.index_type}")
 
-        # 仅在索引构建成功后替换已有状态。
-        self.contents_map = contents_map
-        self.metadatas_map = metadatas_map
-        self.id_order = id_order
-        self.index = auto_index
-        logging.info(f"FAISS 索引构建完成，共 {self.index.ntotal} 个文本块，类型: {auto_index.index_type}")
+    # Keep the standalone class's public read interface; every search pins one state.
+    @property
+    def index(self):
+        return self._snapshot.index
 
-    def search(self, query_embedding, k=10):
-        """
-        搜索最相似的向量
+    @property
+    def id_order(self):
+        return self._snapshot.id_order
 
-        Returns:
-            (docs, doc_ids, metadatas)
-        """
-        if self.index is None or self.index.ntotal == 0:
-            return [], [], []
-        try:
-            D, I = self.index.search(query_embedding, k=k)
-            docs, doc_ids, metadatas = [], [], []
-            for faiss_idx in I[0]:
-                if faiss_idx != -1 and faiss_idx < len(self.id_order):
-                    original_id = self.id_order[faiss_idx]
-                    if original_id in self.contents_map:
-                        docs.append(self.contents_map[original_id])
-                        doc_ids.append(original_id)
-                        metadatas.append(self.metadatas_map.get(original_id, {}))
-            return docs, doc_ids, metadatas
-        except Exception as e:
-            logging.error(f"FAISS 检索错误: {str(e)}")
-            return [], [], []
+    @property
+    def contents_map(self):
+        return self._snapshot.contents_map
+
+    @property
+    def metadatas_map(self):
+        return self._snapshot.metadatas_map
 
     @property
     def is_ready(self):
-        return self.index is not None and self.index.ntotal > 0
+        return self._snapshot.is_ready
 
     @property
     def total_chunks(self):
-        return self.index.ntotal if self.index is not None else 0
+        return self._snapshot.total_chunks
+
+    def search(self, query_embedding, k=10):
+        return self._snapshot.search(query_embedding, k)
 
     def clear(self):
-        self.index = None
-        self.contents_map.clear()
-        self.metadatas_map.clear()
-        self.id_order.clear()
+        self._snapshot = VectorSnapshot()
         logging.info("向量存储已清空")
-
-
-# 模块级单例
-vector_store = VectorStore()

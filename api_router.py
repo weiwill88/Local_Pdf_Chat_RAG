@@ -18,7 +18,8 @@ from version import __version__
 # 从重构后的模块导入
 from config import SILICONFLOW_API_KEY, MAGICK_API_KEY, is_configured_api_key
 from core.generator import query_answer
-from core.vector_store import vector_store
+from core.knowledge_base import knowledge_base
+from core.ingestion import DocumentInput, ingest_documents, display_name
 from features.web_search import check_serpapi_key
 from utils.network import is_port_available
 from utils.access import (
@@ -110,33 +111,33 @@ class FileProcessResult(BaseModel):
     file_info: Optional[Dict[str, Any]] = None
 
 
+def _ingest_uploaded_bytes(content, name):
+    """The worker owns the temporary file, including on request cancellation."""
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(name)[1]) as tmp:
+            tmp_path = tmp.name
+            tmp.write(content)
+        return ingest_documents([DocumentInput(tmp_path, name)], ProgressCallback())
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                logger.warning("临时上传文件清理失败", exc_info=True)
+
+
 @app.post("/api/upload", response_model=FileProcessResult)
 async def upload_file(file: UploadFile = File(...)):
     """处理文档并存入向量数据库"""
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(file.filename)[1]) as tmp:
-            content = await file.read()
-            tmp.write(content)
-            tmp_path = tmp.name
-
-        from rag_demo import process_multiple_files
-        progress = ProgressCallback()
-
-        result_text = await asyncio.to_thread(
-            process_multiple_files,
-            [type('obj', (object,), {"name": tmp_path})],
-            progress
-        )
-
-        os.unlink(tmp_path)
-        result = result_text[0] if isinstance(result_text, tuple) else result_text
-        chunk_match = re.search(r'(\d+) 个文本块', result)
-        chunks = int(chunk_match.group(1)) if chunk_match else 0
-
+        name = display_name(file.filename or "document")
+        result = await asyncio.to_thread(_ingest_uploaded_bytes, await file.read(), name)
         return {
-            "status": "success" if "成功" in result else "error",
-            "message": result,
-            "file_info": {"filename": file.filename, "chunks": chunks}
+            "status": "success" if result.success else "error",
+            "message": result.message,
+            "file_info": {"filename": name, "chunks": result.chunks_added,
+                          "generation": result.generation}
         }
     except Exception as e:
         logger.error(f"文件处理失败: {str(e)}")
@@ -166,13 +167,15 @@ async def ask_question(req: QuestionRequest):
 
 @app.get("/api/status")
 async def check_status():
+    snapshot = knowledge_base.snapshot()
     return {
         "status": "healthy",
         "siliconflow_configured": is_configured_api_key(SILICONFLOW_API_KEY),
         "magick_configured": is_configured_api_key(MAGICK_API_KEY),
         "serpapi_configured": check_serpapi_key(),
-        "vector_store_ready": vector_store.is_ready,
-        "total_chunks": vector_store.total_chunks,
+        "vector_store_ready": snapshot.vectors.is_ready,
+        "total_chunks": snapshot.vectors.total_chunks,
+        "knowledge_base_generation": snapshot.generation,
         "version": __version__
     }
 

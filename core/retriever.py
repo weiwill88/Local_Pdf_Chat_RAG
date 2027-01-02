@@ -9,14 +9,13 @@
 
 import logging
 from config import HYBRID_ALPHA, RETRIEVAL_TOP_K, RERANK_TOP_K, MAX_RETRIEVAL_ITERATIONS
-from core.vector_store import vector_store
-from core.bm25_index import bm25_manager
+from core.knowledge_base import knowledge_base
 from core.embeddings import encode_query
 from core.reranker import rerank_results
 from features.web_search import check_serpapi_key, search_web
 
 
-def hybrid_merge(semantic_results, bm25_results, alpha=None):
+def hybrid_merge(semantic_results, bm25_results, alpha=None, *, metadata_lookup=None):
     """
     合并语义检索和 BM25 检索结果
 
@@ -32,6 +31,9 @@ def hybrid_merge(semantic_results, bm25_results, alpha=None):
     """
     if alpha is None:
         alpha = HYBRID_ALPHA
+
+    if metadata_lookup is None:
+        metadata_lookup = knowledge_base.snapshot().vectors.metadata_for
 
     merged_dict = {}
 
@@ -67,7 +69,7 @@ def hybrid_merge(semantic_results, bm25_results, alpha=None):
         if doc_id in merged_dict:
             merged_dict[doc_id]['score'] += (1 - alpha) * norm_score
         else:
-            metadata = vector_store.metadatas_map.get(doc_id, {})
+            metadata = metadata_lookup(doc_id)
             merged_dict[doc_id] = {
                 'score': (1 - alpha) * norm_score,
                 'content': result['content'], 'metadata': metadata
@@ -76,7 +78,8 @@ def hybrid_merge(semantic_results, bm25_results, alpha=None):
     return sorted(merged_dict.items(), key=lambda x: x[1]['score'], reverse=True)
 
 
-def recursive_retrieval(initial_query, max_iterations=None, enable_web_search=False, model_choice="siliconflow"):
+def recursive_retrieval(initial_query, max_iterations=None, enable_web_search=False, model_choice="siliconflow",
+                        *, snapshot=None):
     """
     递归检索与查询优化
 
@@ -88,6 +91,8 @@ def recursive_retrieval(initial_query, max_iterations=None, enable_web_search=Fa
     if max_iterations is None:
         max_iterations = MAX_RETRIEVAL_ITERATIONS
 
+    # Pin the complete corpus once, not once per retrieval round.
+    snapshot = knowledge_base.snapshot() if snapshot is None else snapshot
     query = initial_query
     all_contexts, all_doc_ids, all_metadata = [], [], []
     seen_web_sources = set()
@@ -120,15 +125,15 @@ def recursive_retrieval(initial_query, max_iterations=None, enable_web_search=Fa
 
         # 语义检索
         query_embedding = encode_query(query)
-        sem_docs, sem_ids, sem_metas = vector_store.search(query_embedding, k=RETRIEVAL_TOP_K)
+        sem_docs, sem_ids, sem_metas = snapshot.vectors.search(query_embedding, k=RETRIEVAL_TOP_K)
 
         prepared = {"ids": [sem_ids], "documents": [sem_docs], "metadatas": [sem_metas]}
 
         # BM25 检索
-        bm25_res = bm25_manager.search(query, top_k=RETRIEVAL_TOP_K) if bm25_manager.bm25_index else []
+        bm25_res = snapshot.sparse.search(query, top_k=RETRIEVAL_TOP_K)
 
         # 混合排序 → 重排序
-        hybrid = hybrid_merge(prepared, bm25_res)
+        hybrid = hybrid_merge(prepared, bm25_res, metadata_lookup=snapshot.vectors.metadata_for)
         ids_iter, docs_iter, meta_iter = [], [], []
         for doc_id, data in hybrid[:RETRIEVAL_TOP_K]:
             ids_iter.append(doc_id)

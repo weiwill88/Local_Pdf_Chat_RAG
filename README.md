@@ -148,6 +148,8 @@ not expose it to untrusted users. Restart after changing settings.
 │   ├── embeddings.py          # Embeddings
 │   ├── vector_store.py        # FAISS index
 │   ├── bm25_index.py          # BM25 index
+│   ├── knowledge_base.py      # Consistent corpus snapshot
+│   ├── ingestion.py           # Transactional document ingestion
 │   ├── retriever.py           # Hybrid and recursive retrieval
 │   ├── reranker.py            # Result reranking
 │   └── generator.py           # Context and answer generation
@@ -168,9 +170,16 @@ The current suite covers:
 - configuration and default backend selection;
 - TXT, Markdown, and unsupported-file loading behavior;
 - BM25 and hybrid-result merging, including FAISS rebuilds that preserve correct document mappings;
+- atomic corpus replacement, failed uploads preserving the previous corpus, non-finite embedding rejection, and in-flight multi-round retrieval pinned to one generation;
 - clean, network-free failure when an API key is missing.
 
 GitHub Actions compiles the Python sources and runs the test suite for every pull request.
+
+## Knowledge base updates
+
+Each successful upload replaces the current in-memory knowledge base. Both the FAISS and BM25 indexes, document metadata and display names are built and validated before publication. If any file, embedding or index build fails, the whole batch is rejected and the previous knowledge base remains searchable. An in-flight question uses one corpus generation for all retrieval rounds; later questions see the newly published generation. Uploads are serialized (the next writer to acquire the lock builds next); queries are not blocked by index construction. The REST status endpoint exposes `knowledge_base_generation` and upload `file_info.generation` identifies the retained/published generation.
+
+The application shares `core.knowledge_base.knowledge_base`; `VectorStore` and `BM25IndexManager` remain standalone classes for learning and testing rather than independently mutable application globals.
 
 ## Configuration
 
@@ -191,7 +200,7 @@ See [`example.env`](example.env) for the complete example. Common variables incl
 
 - PDF extraction reads the text layer and does not provide general-purpose OCR.
 - Excel and PowerPoint extraction focuses on text rather than visual layout.
-- The index is currently in process memory and must be rebuilt after restart.
+- The index is currently in process memory and must be rebuilt after restart. Snapshot replacement can temporarily retain both generations, plus construction memory, until existing readers finish. It is not a distributed or multi-tenant store.
 - Embedding and reranking models may be downloaded on first use.
 - Cloud model and web-search requests send the relevant query to third-party services; review your data boundary first.
 

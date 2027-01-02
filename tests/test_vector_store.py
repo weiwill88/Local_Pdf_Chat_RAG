@@ -2,6 +2,8 @@ import numpy as np
 import pytest
 
 from core.vector_store import VectorStore
+from core.knowledge_base import KnowledgeSnapshot
+from core.bm25_index import BM25Snapshot
 
 
 def test_rebuild_replaces_vector_document_mapping():
@@ -102,8 +104,7 @@ def test_recursive_retrieval_uses_rebuilt_index(monkeypatch):
     store.build_index(["new context"], ["new"], [{"source": "new.pdf"}],
                       np.zeros((1, 2), dtype=np.float32))
 
-    monkeypatch.setattr(retriever, "vector_store", store)
-    monkeypatch.setattr(retriever.bm25_manager, "bm25_index", None)
+    snapshot = KnowledgeSnapshot(1, store.snapshot(), BM25Snapshot())
     monkeypatch.setattr(retriever, "encode_query",
                         lambda query: np.zeros((1, 2), dtype=np.float32))
     monkeypatch.setattr(
@@ -114,6 +115,6 @@ def test_recursive_retrieval_uses_rebuilt_index(monkeypatch):
         ],
     )
 
-    assert retriever.recursive_retrieval("question", max_iterations=1) == (
+    assert retriever.recursive_retrieval("question", max_iterations=1, snapshot=snapshot) == (
         ["new context"], ["new"], [{"source": "new.pdf"}],
     )

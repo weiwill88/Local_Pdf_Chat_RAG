@@ -17,7 +17,7 @@ from config import (
 )
 from utils.network import get_session
 from core.retriever import recursive_retrieval
-from core.vector_store import vector_store
+from core.knowledge_base import knowledge_base
 from features.conflict_detector import detect_conflicts, evaluate_source_credibility
 from features.thinking_chain import process_thinking_content
 
@@ -225,7 +225,8 @@ def query_answer(question, enable_web_search=False, model_choice="siliconflow", 
     完整流程：递归检索 → 构建上下文 → 矛盾检测 → 构建Prompt → LLM生成
     """
     try:
-        knowledge_base_exists = vector_store.is_ready
+        snapshot = knowledge_base.snapshot()
+        knowledge_base_exists = snapshot.vectors.is_ready
         if not knowledge_base_exists and not enable_web_search:
             return "⚠️ 知识库为空，请先上传文档。"
 
@@ -233,7 +234,8 @@ def query_answer(question, enable_web_search=False, model_choice="siliconflow", 
             progress(0.3, desc="执行递归检索...")
 
         all_contexts, all_doc_ids, all_metadata = recursive_retrieval(
-            initial_query=question, enable_web_search=enable_web_search, model_choice=model_choice
+            initial_query=question, enable_web_search=enable_web_search, model_choice=model_choice,
+            snapshot=snapshot
         )
 
         context, sources = _build_context(all_contexts, all_doc_ids, all_metadata, enable_web_search)
@@ -270,7 +272,8 @@ def query_answer(question, enable_web_search=False, model_choice="siliconflow", 
 def stream_answer(question, enable_web_search=False, model_choice="siliconflow", progress=None):
     """问答处理主流程（流式，用于 Gradio generator 模式）"""
     try:
-        knowledge_base_exists = vector_store.is_ready
+        snapshot = knowledge_base.snapshot()
+        knowledge_base_exists = snapshot.vectors.is_ready
         if not knowledge_base_exists and not enable_web_search:
             yield "⚠️ 知识库为空，请先上传文档。", "遇到错误"
             return
@@ -279,7 +282,8 @@ def stream_answer(question, enable_web_search=False, model_choice="siliconflow",
             progress(0.3, desc="执行递归检索...")
 
         all_contexts, all_doc_ids, all_metadata = recursive_retrieval(
-            initial_query=question, enable_web_search=enable_web_search, model_choice=model_choice
+            initial_query=question, enable_web_search=enable_web_search, model_choice=model_choice,
+            snapshot=snapshot
         )
 
         context, sources = _build_context(all_contexts, all_doc_ids, all_metadata, enable_web_search)
