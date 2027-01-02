@@ -163,7 +163,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest
 
 - 配置和默认后端选择；
 - TXT、Markdown 和不支持格式的文档加载行为；
-- BM25 与混合检索合并；
+- BM25 与混合检索合并，以及 FAISS 重建后的文档映射正确性；
 - 未配置 API Key 时不发起外部请求并返回明确错误。
 
 所有 Pull Request 都会通过 GitHub Actions 执行源码编译和测试。

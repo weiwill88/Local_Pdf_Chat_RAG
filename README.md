@@ -167,7 +167,7 @@ The current suite covers:
 
 - configuration and default backend selection;
 - TXT, Markdown, and unsupported-file loading behavior;
-- BM25 and hybrid-result merging;
+- BM25 and hybrid-result merging, including FAISS rebuilds that preserve correct document mappings;
 - clean, network-free failure when an API key is missing.
 
 GitHub Actions compiles the Python sources and runs the test suite for every pull request.
