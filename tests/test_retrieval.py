@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 
 import core.retriever as retriever
-from core.bm25_index import BM25IndexManager
+from core.bm25_index import BM25IndexManager, BM25Snapshot
+from core.knowledge_base import KnowledgeBase, KnowledgeSnapshot
+from core.vector_store import VectorStore
 from core.generator import _build_context, _build_prompt
 from core.retriever import hybrid_merge
 
@@ -57,16 +59,10 @@ def test_recursive_retrieval_returns_web_results_with_source_metadata(monkeypatc
         "encode_query",
         lambda query: np.zeros((1, 384), dtype="float32"),
     )
-    monkeypatch.setattr(
-        retriever.vector_store,
-        "search",
-        lambda query_embedding, k: (
-            ["Local retrieval context."],
-            ["doc-local"],
-            [{"source": "local.pdf"}],
-        ),
-    )
-    monkeypatch.setattr(retriever.bm25_manager, "bm25_index", None)
+    dense = VectorStore()
+    dense.build_index(["Local retrieval context."], ["doc-local"], [{"source": "local.pdf"}],
+                      np.zeros((1, 384), dtype="float32"))
+    snapshot = KnowledgeSnapshot(1, dense.snapshot(), BM25Snapshot())
     monkeypatch.setattr(
         retriever,
         "rerank_results",
@@ -83,6 +79,7 @@ def test_recursive_retrieval_returns_web_results_with_source_metadata(monkeypatc
         "What changed in retrieval?",
         max_iterations=1,
         enable_web_search=True,
+        snapshot=snapshot,
     )
 
     assert contexts == [web_result["snippet"], "Local retrieval context."]
@@ -137,12 +134,7 @@ def test_recursive_retrieval_deduplicates_web_results_across_iterations(monkeypa
         "encode_query",
         lambda query: np.zeros((1, 384), dtype="float32"),
     )
-    monkeypatch.setattr(
-        retriever.vector_store,
-        "search",
-        lambda query_embedding, k: ([], [], []),
-    )
-    monkeypatch.setattr(retriever.bm25_manager, "bm25_index", None)
+    snapshot = KnowledgeBase().snapshot()
     monkeypatch.setattr(
         "core.generator.call_llm_simple",
         lambda prompt, model_choice: "refined retrieval query",
@@ -152,6 +144,7 @@ def test_recursive_retrieval_deduplicates_web_results_across_iterations(monkeypa
         "initial query",
         max_iterations=2,
         enable_web_search=True,
+        snapshot=snapshot,
     )
 
     assert contexts == [web_result["snippet"]]

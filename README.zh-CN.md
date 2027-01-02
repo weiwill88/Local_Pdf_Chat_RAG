@@ -144,6 +144,8 @@ python api_router.py
 │   ├── embeddings.py          # 向量化
 │   ├── vector_store.py        # FAISS 索引
 │   ├── bm25_index.py          # BM25 索引
+│   ├── knowledge_base.py      # 一致性知识库快照
+│   ├── ingestion.py           # 事务化文档入库
 │   ├── retriever.py           # 混合与递归检索
 │   ├── reranker.py            # 结果重排序
 │   └── generator.py           # 上下文和回答生成
@@ -164,9 +166,16 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest
 - 配置和默认后端选择；
 - TXT、Markdown 和不支持格式的文档加载行为；
 - BM25 与混合检索合并，以及 FAISS 重建后的文档映射正确性；
+- 知识库整体替换、失败上传保留旧库、异常向量拒绝、多轮查询固定同一快照版本；
 - 未配置 API Key 时不发起外部请求并返回明确错误。
 
 所有 Pull Request 都会通过 GitHub Actions 执行源码编译和测试。
+
+## 知识库更新机制
+
+每次成功上传都会整体替换当前内存知识库。FAISS、BM25、文档元数据和展示名称全部构建并检查成功后才发布新版本。任一文件解析、向量化或索引构建失败，整批不提交，原知识库仍可查询。正在执行的问答固定读取一个快照版本，后续新问答才使用新版本。上传事务由写锁串行执行（按获得锁的顺序），查询不因构建而阻塞。REST 状态接口的 `knowledge_base_generation` 和上传响应的 `file_info.generation` 可查看知识库版本。
+
+应用共享 `core.knowledge_base.knowledge_base`；`VectorStore` 和 `BM25IndexManager` 仍可独立用于学习和测试，不再分别维护应用级全局可变索引。
 
 ## 配置说明
 
@@ -187,7 +196,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest
 
 - PDF 采用文本层提取，不包含通用 OCR；扫描件需要先做 OCR。
 - Excel 与 PPT 的解析以文本提取为主，不保留完整视觉布局。
-- 索引当前保存在进程内存中，服务重启后需要重新处理文档。
+- 索引当前保存在进程内存中，服务重启后需要重新处理文档。快照切换期间新旧两代索引和构建临时数据可能同时占用内存，直到现有读取结束；这不是分布式或多租户知识库。
 - 首次使用向量或重排序模型时可能需要下载模型文件。
 - 联网搜索和云端模型会把相应查询发送到第三方服务，请先确认数据边界。
 

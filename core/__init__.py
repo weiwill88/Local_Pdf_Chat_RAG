@@ -7,7 +7,8 @@ RAG 核心处理模块
 3. embeddings.py       → 理解文本如何被映射到向量空间
 4. vector_store.py     → 理解 FAISS 如何存储和检索向量
 5. bm25_index.py       → 理解稀疏检索如何与密集检索互补
-6. retriever.py        → 理解混合检索策略的设计
-7. reranker.py         → 理解两阶段检索（recall + rerank）
-8. generator.py        → 理解 Prompt 构建和 LLM 调用
+6. knowledge_base.py / ingestion.py → 理解两个索引怎样发布为一致快照
+7. retriever.py        → 理解混合检索策略的设计
+8. reranker.py         → 理解两阶段检索（recall + rerank）
+9. generator.py        → 理解 Prompt 构建和 LLM 调用
 """

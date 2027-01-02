@@ -12,7 +12,6 @@
 """
 
 import os
-import time
 import logging
 import webbrowser
 import gradio as gr
@@ -28,11 +27,8 @@ from config import (
 )
 
 # 导入核心模块
-from core.document_loader import extract_text
-from core.text_splitter import split_text
-from core.embeddings import encode_texts
-from core.vector_store import vector_store
-from core.bm25_index import bm25_manager
+from core.knowledge_base import knowledge_base
+from core.ingestion import DocumentInput, ingest_documents, display_name
 from core.generator import query_answer, call_siliconflow_api, call_magick_api
 
 # 导入工具
@@ -47,109 +43,57 @@ print("Gradio version:", gr.__version__)
 # 文档处理
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 def process_multiple_files(files, progress=gr.Progress()):
-    """处理多个文件：提取文本 → 分块 → 向量化 → 构建索引"""
-    if not files:
-        return "请选择要上传的文件(支持PDF, Word, Excel, PPT, TXT, Markdown等)", []
-
-    try:
-        progress(0.1, desc="清理历史数据...")
-        vector_store.clear()
-        bm25_manager.clear()
-
-        total_files = len(files)
-        processed_results = []
-        all_chunks, all_metadatas, all_ids = [], [], []
-
-        for idx, file in enumerate(files, 1):
-            try:
-                file_name = os.path.basename(file.name)
-                progress((idx - 1) / total_files, desc=f"处理文件 {idx}/{total_files}: {file_name}")
-
-                text = extract_text(file.name)
-                if not text:
-                    raise ValueError("文档内容为空或无法提取文本")
-
-                chunks = split_text(text)
-                doc_id = f"doc_{int(time.time())}_{idx}"
-                metadatas = [{"source": file_name, "doc_id": doc_id} for _ in chunks]
-                chunk_ids = [f"{doc_id}_chunk_{i}" for i in range(len(chunks))]
-
-                all_chunks.extend(chunks)
-                all_metadatas.extend(metadatas)
-                all_ids.extend(chunk_ids)
-                processed_results.append(f"✅ {file_name}: 成功处理 {len(chunks)} 个文本块")
-
-            except Exception as e:
-                logging.error(f"处理文件 {file_name} 时出错: {str(e)}")
-                processed_results.append(f"❌ {file_name}: 处理失败 - {str(e)}")
-
-        if all_chunks:
-            progress(0.8, desc="生成文本嵌入...")
-            embeddings = encode_texts(all_chunks, show_progress=True)
-
-            progress(0.9, desc="构建FAISS索引...")
-            vector_store.build_index(all_chunks, all_ids, all_metadatas, embeddings)
-
-        progress(0.95, desc="构建BM25检索索引...")
-        bm25_manager.build_index(all_chunks, all_ids)
-
-        summary = f"\n总计处理 {total_files} 个文件，{len(all_chunks)} 个文本块"
-        processed_results.append(summary)
-        return "\n".join(processed_results), [f"📄 {os.path.basename(f.name)}" for f in files]
-
-    except Exception as e:
-        logging.error(f"处理过程出错: {str(e)}")
-        return f"处理过程出错: {str(e)}", []
+    """通过共享入库事务整体替换知识库，失败保留原有数据。"""
+    paths = [os.fspath(file) if isinstance(file, (str, os.PathLike)) else file.name
+             for file in (files or [])]
+    documents = [DocumentInput(path, display_name(path)) for path in paths]
+    result = ingest_documents(documents, progress)
+    return result.message, [f"📄 {name}" for name in result.file_names]
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 分块可视化
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-chunk_data_cache = {}
-
-
 def get_document_chunks(progress=gr.Progress()):
-    """获取文档分块结果用于可视化"""
-    global chunk_data_cache
+    """Render all rows from one snapshot and keep the details in session-local state."""
     try:
         progress(0.1, desc="加载数据...")
-        chunk_data_cache.clear()
+        snapshot = knowledge_base.snapshot()
+        vectors = snapshot.vectors
+        ids, contents, metadata = vectors.id_order, vectors.contents_map, vectors.metadatas_map
+        if not ids:
+            return [], "知识库中没有文档，请先上传并处理文档。", {}
 
-        if not vector_store.id_order:
-            return [], "知识库中没有文档，请先上传并处理文档。"
-
-        table_data = []
-        for idx, chunk_id in enumerate(vector_store.id_order):
-            content = vector_store.contents_map.get(chunk_id, "")
-            meta = vector_store.metadatas_map.get(chunk_id, {})
+        table_data, details = [], {}
+        for chunk_id in ids:
+            content = contents.get(chunk_id, "")
+            meta = metadata.get(chunk_id, {})
             if not content:
                 continue
+            idx = len(table_data)
             chunk_data = {
                 "row_id": idx, "chunk_id": chunk_id,
                 "source": meta.get("source", "未知来源"), "content": content,
                 "preview": content[:200] + "..." if len(content) > 200 else content,
-                "char_count": len(content),
-                "token_count": len(list(jieba.cut(content)))
+                "char_count": len(content), "token_count": len(list(jieba.cut(content)))
             }
-            chunk_data_cache[idx] = chunk_data
+            details[idx] = chunk_data
             table_data.append([
-                chunk_data["source"], f"{idx + 1}/{len(vector_store.id_order)}",
+                chunk_data["source"], f"{idx + 1}/{len(ids)}",
                 chunk_data["char_count"], chunk_data["token_count"], chunk_data["preview"]
             ])
-
         progress(1.0, desc="完成!")
-        return table_data, f"共 {len(table_data)} 个文本块"
+        return table_data, f"共 {len(table_data)} 个文本块（知识库版本 {snapshot.generation}）", details
     except Exception as e:
-        chunk_data_cache.clear()
-        return [], f"获取分块数据失败: {str(e)}"
+        return [], f"获取分块数据失败: {str(e)}", {}
 
 
-def show_chunk_details(evt: gr.SelectData):
-    """显示选中分块的详细内容"""
+def show_chunk_details(details, evt: gr.SelectData):
+    """显示当前会话所选表格行的内容，而不是读取其他请求的缓存。"""
     try:
         if not evt.index or evt.index[0] is None:
             return "未选择有效行"
-        selected = chunk_data_cache.get(evt.index[0])
+        selected = details.get(evt.index[0])
         if not selected:
             return "未找到对应的分块数据"
         return f"""[来源] {selected['source']}
@@ -271,6 +215,7 @@ with gr.Blocks(title="本地RAG问答系统") as demo:
 
         # ━━━ 分块可视化标签页 ━━━
         with gr.TabItem("📊 分块可视化"):
+            chunk_detail_state = gr.State({})
             with gr.Row():
                 with gr.Column(scale=1):
                     gr.Markdown("## 💡 系统模型信息")
@@ -387,8 +332,9 @@ with gr.Blocks(title="本地RAG问答系统") as demo:
             disk_total = round(disk.total / (1024 ** 3), 1)
             disk_used = round(disk.used / (1024 ** 3), 1)
 
-            doc_count = len(vector_store.contents_map)
-            vec_count = vector_store.total_chunks
+            vectors = knowledge_base.snapshot().vectors
+            doc_count = len(vectors.contents_map)
+            vec_count = vectors.total_chunks
 
             def bar(pct, color="var(--tech-cyan)"):
                 return f'<div class="progress-container"><div class="progress-bar" style="width:{pct}%;background:{color}"></div></div>'
@@ -418,8 +364,8 @@ with gr.Blocks(title="本地RAG问答系统") as demo:
     clear_btn.click(clear_chat_history, inputs=[], outputs=[chatbot, status_display])
     web_search_checkbox.change(update_api_info, inputs=[web_search_checkbox, model_choice], outputs=[api_info])
     model_choice.change(update_api_info, inputs=[web_search_checkbox, model_choice], outputs=[api_info])
-    refresh_chunks_btn.click(fn=get_document_chunks, outputs=[chunks_data, chunks_status])
-    chunks_data.select(fn=show_chunk_details, outputs=chunk_detail_text)
+    refresh_chunks_btn.click(fn=get_document_chunks, outputs=[chunks_data, chunks_status, chunk_detail_state])
+    chunks_data.select(fn=show_chunk_details, inputs=chunk_detail_state, outputs=chunk_detail_text)
     refresh_monitor_btn.click(fn=get_system_metrics, outputs=[
         cpu_value, cpu_progress, cpu_info,
         memory_value, memory_progress, memory_info,
